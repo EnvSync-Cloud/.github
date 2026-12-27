@@ -19,6 +19,7 @@ import urllib.error
 import urllib.request
 
 REGISTRY = os.environ.get("REGISTRY", "r.envsync.cloud")
+STAGING_SUFFIX = "__ci-mirror-staging"
 ACCEPT = (
     "application/vnd.oci.image.index.v1+json,"
     "application/vnd.docker.distribution.manifest.list.v2+json,"
@@ -34,6 +35,13 @@ def split_dest(dest: str) -> tuple[str, str]:
     if not repo or "/" in tag or tag.lower() == "latest":
         raise SystemExit(f"refusing dest {dest!r}")
     return repo, tag
+
+
+def staging_dest(dest: str) -> str:
+    repo, tag = split_dest(dest)
+    if tag.endswith(STAGING_SUFFIX):
+        raise SystemExit(f"dest is already a staging tag: {dest!r}")
+    return f"{repo}:{tag}{STAGING_SUFFIX}"
 
 
 def http_get(url: str, headers: dict[str, str], timeout: int = 60):

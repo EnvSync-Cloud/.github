@@ -9,10 +9,6 @@ name: Mirror CI images
 permissions:
   contents: read
 
-concurrency:
-  group: mirror-ci-images
-  cancel-in-progress: false
-
 jobs:
   validate:
     runs-on: ubuntu-latest
@@ -27,6 +23,9 @@ jobs:
   mirror:
     needs: validate
     if: github.event_name != 'pull_request' && github.repository == 'EnvSync-Cloud/.github'
+    concurrency:
+      group: mirror-ci-images
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:

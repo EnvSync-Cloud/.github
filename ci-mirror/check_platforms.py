@@ -18,17 +18,9 @@ def load(path: str) -> list[str]:
 def missing_dest_platforms(src: list[str], dst: list[str], src_ok: bool) -> list[str]:
     errors: list[str] = []
     if not dst:
-        if src_ok and not src:
-            return []
         return ["dest is not a multi-arch index (need linux/amd64 and linux/arm64)"]
 
-    required = ["linux/amd64", "linux/arm64"]
-    if src_ok and src:
-        required = [want for want in required if list_platforms.has_os_arch(src, want)]
-    elif not src_ok:
-        required = ["linux/amd64", "linux/arm64"]
-
-    for want in required:
+    for want in ("linux/amd64", "linux/arm64"):
         if not list_platforms.has_os_arch(dst, want):
             errors.append(f"dest missing {want}")
 

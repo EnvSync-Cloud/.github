@@ -6,6 +6,7 @@ from __future__ import annotations
 import pathlib
 import re
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent
 CATALOG = ROOT / "images.txt"
@@ -40,30 +41,30 @@ REQUIRED_DESTS = [
 ]
 
 
-def rows() -> list[tuple[str, str, int]]:
+def rows(catalog: pathlib.Path) -> list[tuple[str, str, int]]:
     out: list[tuple[str, str, int]] = []
-    for lineno, raw in enumerate(CATALOG.read_text().splitlines(), 1):
+    for lineno, raw in enumerate(catalog.read_text().splitlines(), 1):
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
         parts = line.split()
         if len(parts) != 2:
-            raise SystemExit(f"{CATALOG}:{lineno}: expected 2 fields, got {parts!r}")
+            raise SystemExit(f"{catalog}:{lineno}: expected 2 fields, got {parts!r}")
         out.append((parts[0], parts[1], lineno))
     return out
 
 
-def check_catalog() -> list[str]:
+def check_catalog(catalog: pathlib.Path) -> list[str]:
     seen_src: set[str] = set()
     seen_dst: set[str] = set()
     found_paradedb = False
-    catalog_rows = rows()
+    catalog_rows = rows(catalog)
     errors: list[str] = []
     if not catalog_rows:
         return ["catalog is empty"]
 
     for src, dst, lineno in catalog_rows:
-        loc = f"{CATALOG.name}:{lineno}"
+        loc = f"{catalog.name}:{lineno}"
         if src in seen_src:
             errors.append(f"{loc}: duplicate source {src}")
         seen_src.add(src)
@@ -126,6 +127,18 @@ def check_helpers() -> list[str]:
     repo, tag = verify_anonymous.split_dest("library/postgres:15-alpine")
     if repo != "library/postgres" or tag != "15-alpine":
         errors.append(f"split_dest mismatch: {repo}:{tag}")
+    staged = verify_anonymous.staging_dest("library/postgres:15-alpine")
+    if staged != "library/postgres:15-alpine__ci-mirror-staging":
+        errors.append(f"staging_dest mismatch: {staged}")
+    srepo, stag = verify_anonymous.split_dest(staged)
+    if srepo != "library/postgres" or stag != "15-alpine__ci-mirror-staging":
+        errors.append(f"split_dest rejected staging tag: {srepo}:{stag}")
+    try:
+        verify_anonymous.staging_dest(staged)
+    except SystemExit:
+        pass
+    else:
+        errors.append("staging_dest accepted an already-staging dest")
 
     for bad in ("paradedb/paradedb:latest", "foo", "a:b:c", ":tag", "repo:"):
         try:
@@ -172,16 +185,75 @@ def check_helpers() -> list[str]:
     miss = check_platforms.missing_dest_platforms([], [], False)
     if not miss:
         errors.append("check_platforms allowed empty dest when source inspect failed")
+    miss = check_platforms.missing_dest_platforms([], [], True)
+    if not miss:
+        errors.append(
+            "check_platforms allowed empty dest when source inspect succeeded with empty list"
+        )
+    miss = check_platforms.missing_dest_platforms(
+        ["linux/amd64"],
+        ["linux/amd64"],
+        True,
+    )
+    if "dest missing linux/arm64" not in miss:
+        errors.append(
+            f"check_platforms allowed dest without arm64 when source lacked it: {miss}"
+        )
+    miss = check_platforms.missing_dest_platforms(
+        ["linux/amd64", "linux/arm64", "linux/s390x"],
+        ["linux/amd64", "linux/arm64"],
+        True,
+    )
+    if "dest missing source platform linux/s390x" not in miss:
+        errors.append(f"check_platforms dropped source preservation: {miss}")
+    miss = check_platforms.missing_dest_platforms(
+        [],
+        ["linux/amd64", "linux/arm64"],
+        True,
+    )
+    if miss:
+        errors.append(
+            f"check_platforms rejected dest amd64+arm64 when source list was empty: {miss}"
+        )
+
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fh:
+        fh.write("docker.io/library/alpine:3.21 library/alpine:3.21\n")
+        override = pathlib.Path(fh.name)
+    try:
+        parsed = catalog_from_argv(["test_catalog.py", str(override)])
+        if parsed != override:
+            errors.append(f"catalog_from_argv ignored path argument: {parsed}")
+        override_errors = check_catalog(override)
+        if not any("missing required dest" in e for e in override_errors):
+            errors.append("check_catalog did not validate the given catalog path")
+        if catalog_from_argv(["test_catalog.py"]) != CATALOG:
+            errors.append("catalog_from_argv did not default to images.txt")
+    finally:
+        override.unlink(missing_ok=True)
     return errors
 
 
+def catalog_from_argv(argv: list[str]) -> pathlib.Path:
+    if len(argv) > 2:
+        raise SystemExit("usage: test_catalog.py [catalog]")
+    if len(argv) == 2:
+        return pathlib.Path(argv[1])
+    return CATALOG
+
+
 def main() -> int:
-    errors = check_catalog()
+    catalog = catalog_from_argv(sys.argv)
+    if not catalog.is_file():
+        print(f"catalog not found: {catalog}", file=sys.stderr)
+        return 1
+    errors = check_catalog(catalog)
     errors.extend(check_helpers())
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
-    print(f"ok: {len(rows())} catalog rows, paradedb/paradedb:0.28.4 pinned, helpers pass")
+    print(
+        f"ok: {len(rows(catalog))} catalog rows, paradedb/paradedb:0.28.4 pinned, helpers pass"
+    )
     return 0
 
 

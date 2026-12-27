@@ -64,6 +64,14 @@ For every dest `repo:tag`:
 
 401 on the token → “repo not published; Publish `<repo>` from the dashboard”. No admin-password retry.
 
+## Staging then promote
+
+Each row is copied to `<tag>__ci-mirror-staging` first. Anonymous pull and platform checks run against that staging tag. The public dest tag is updated only after those checks pass.
+
+If the dest tag already existed and post-promote verification fails, the job copies the previous dest digest back onto the dest tag. Staging tags are left in place (not deleted).
+
+Unpublished repos still get the dest tag written after a successful staging platform check so a later dashboard Publish exposes the catalog name. First-time Publish remains the gate for those names. Already-public refresh tags are not overwritten until staging verification succeeds.
+
 ## Rollback
 
 Disable this workflow. Docker Hub stays upstream. Mirrored repos can stay Published.
