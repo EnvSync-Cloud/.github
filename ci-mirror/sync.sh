@@ -38,15 +38,20 @@ wait_readyz() {
 
 copy_one() {
   local src="$1" dest="$2"
-  if crane copy "$src" "${REGISTRY}/${dest}"; then
-    return 0
-  fi
-  echo "crane copy failed for ${dest}; rechecking readyz and retrying once"
-  wait_readyz
-  if crane copy "$src" "${REGISTRY}/${dest}"; then
-    return 0
-  fi
-  return 1
+  local attempt=1
+  local max=4
+  while true; do
+    if crane copy "$src" "${REGISTRY}/${dest}"; then
+      return 0
+    fi
+    if [[ "$attempt" -ge "$max" ]]; then
+      return 1
+    fi
+    echo "crane copy failed for ${dest} (attempt ${attempt}/${max}); backing off, then retry"
+    sleep $((30 * attempt))
+    wait_readyz
+    attempt=$((attempt + 1))
+  done
 }
 
 platform_lines() {
@@ -89,29 +94,26 @@ while read -r src dest; do
   dst_plats="$(platform_lines "${REGISTRY}/${dest}")"
   dst_rc=$?
   set -e
+  echo "source platforms:"
+  echo "${src_plats:-"(inspect failed or single-arch)"}"
+  echo "dest platforms:"
+  echo "${dst_plats:-"(inspect failed or single-arch)"}"
   if [[ "$dst_rc" -ne 0 ]]; then
     echo "dest platform inspect failed (dest_rc=${dst_rc})"
     platform_failures+=("$dest")
-  elif [[ "$src_rc" -ne 0 ]]; then
-    echo "source platform inspect failed (src_rc=${src_rc}); skipping platform compare"
-  elif [[ -n "$src_plats" ]]; then
-    missing=""
-    while IFS= read -r plat; do
-      [[ -z "$plat" ]] && continue
-      if ! grep -Fxq "$plat" <<<"$dst_plats"; then
-        missing+="${plat} "
-      fi
-    done <<<"$src_plats"
-    echo "source platforms:"
-    echo "$src_plats"
-    echo "dest platforms:"
-    echo "$dst_plats"
-    if [[ -n "$missing" ]]; then
-      echo "dest is missing platforms present on Hub: ${missing}"
+  else
+    src_file="$(mktemp)"
+    dst_file="$(mktemp)"
+    printf '%s\n' "$src_plats" > "$src_file"
+    printf '%s\n' "$dst_plats" > "$dst_file"
+    set +e
+    python3 "$ROOT/ci-mirror/check_platforms.py" "$src_file" "$dst_file" "$src_rc"
+    plat_check=$?
+    set -e
+    rm -f "$src_file" "$dst_file"
+    if [[ "$plat_check" -ne 0 ]]; then
       platform_failures+=("$dest")
     fi
-  else
-    echo "source is a single-platform manifest; dest copied as-is"
   fi
 
   echo "::endgroup::"
@@ -135,8 +137,9 @@ if ((${#unpublished[@]})); then
   done < <(printf '%s\n' "${unpublished[@]}" | sort -u)
 fi
 
-if [[ "$processed" -lt 14 ]]; then
-  echo "catalog produced ${processed} rows; expected at least 14 required CI tags" >&2
+required_n="$(python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, str(Path(sys.argv[1]))); import test_catalog; print(len(test_catalog.REQUIRED_DESTS))' "$ROOT/ci-mirror")"
+if [[ "$processed" -lt "$required_n" ]]; then
+  echo "catalog produced ${processed} rows; expected at least ${required_n} required CI tags" >&2
   exit 1
 fi
 

@@ -34,6 +34,11 @@ def platforms(doc: dict) -> list[str]:
     return sorted(found)
 
 
+def has_os_arch(plats: list[str], want: str) -> bool:
+    """True if plats contains want, or want plus a variant suffix (linux/arm64/v8)."""
+    return any(p == want or p.startswith(want + "/") for p in plats)
+
+
 def main() -> int:
     doc = json.load(sys.stdin)
     if not isinstance(doc, dict):

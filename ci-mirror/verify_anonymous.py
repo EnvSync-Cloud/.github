@@ -45,6 +45,9 @@ def http_get(url: str, headers: dict[str, str], timeout: int = 60):
     except urllib.error.HTTPError as exc:
         body = exc.read() if exc.fp is not None else b""
         return exc.code, dict(exc.headers or {}), body
+    except urllib.error.URLError as exc:
+        print(f"request failed: {exc.reason.__class__.__name__}", file=sys.stderr)
+        return 0, {}, b""
 
 
 def main() -> int:
@@ -64,6 +67,9 @@ def main() -> int:
         {"Accept": "application/json", "User-Agent": "envsync-ci-mirror"},
     )
     print(f"anonymous token: HTTP {status} repo={repo}")
+    if status == 0:
+        print(f"anonymous token request failed for {repo}")
+        return 1
     if status == 401:
         print(
             f"repo not published; Publish '{repo}' from the dashboard. "

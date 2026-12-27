@@ -4,6 +4,7 @@ name: Mirror CI images
   schedule:
     - cron: "0 3 * * 0" # Sunday 03:00 UTC
   workflow_dispatch:
+  pull_request:
 
 permissions:
   contents: read
@@ -13,7 +14,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate catalog
+        run: python3 ci-mirror/test_catalog.py
+
   mirror:
+    needs: validate
+    if: github.event_name != 'pull_request' && github.repository == 'EnvSync-Cloud/.github'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
@@ -24,6 +37,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Validate catalog
         run: python3 ci-mirror/test_catalog.py

@@ -22,6 +22,23 @@ OFFICIAL = {
 FLOATING = re.compile(r"^(latest|latest-.*|pg\d+)$", re.IGNORECASE)
 RC = re.compile(r"(?:^|[.-])rc(?:[.-]|\d|$)", re.IGNORECASE)
 
+REQUIRED_DESTS = [
+    "library/postgres:15-alpine",
+    "library/postgres:17",
+    "library/postgres:17.12",
+    "library/redis:7-alpine",
+    "library/redis:7.4.12",
+    "library/golang:1.26-alpine",
+    "library/golang:1.26.10-bookworm",
+    "library/alpine:3.21",
+    "library/alpine:3.20",
+    "library/node:22-bookworm",
+    "library/debian:bookworm-slim",
+    "oven/bun:1.3.9-alpine",
+    "oven/bun:1.3.13-alpine",
+    "paradedb/paradedb:0.28.4",
+]
+
 
 def rows() -> list[tuple[str, str, int]]:
     out: list[tuple[str, str, int]] = []
@@ -90,24 +107,8 @@ def check_catalog() -> list[str]:
             if dst_tag != "0.28.4":
                 errors.append(f"{loc}: paradedb must be pinned to 0.28.4, got {dst_tag}")
 
-    required = [
-        "library/postgres:15-alpine",
-        "library/postgres:17",
-        "library/postgres:17.12",
-        "library/redis:7-alpine",
-        "library/redis:7.4.12",
-        "library/golang:1.26-alpine",
-        "library/golang:1.26.10-bookworm",
-        "library/alpine:3.21",
-        "library/alpine:3.20",
-        "library/node:22-bookworm",
-        "library/debian:bookworm-slim",
-        "oven/bun:1.3.9-alpine",
-        "oven/bun:1.3.13-alpine",
-        "paradedb/paradedb:0.28.4",
-    ]
     dests = {dst for _, dst, _ in catalog_rows}
-    for need in required:
+    for need in REQUIRED_DESTS:
         if need not in dests:
             errors.append(f"missing required dest {need}")
 
@@ -146,6 +147,31 @@ def check_helpers() -> list[str]:
         errors.append(f"platforms mismatch: {plats}")
     if list_platforms.platforms({"schemaVersion": 2}) != []:
         errors.append("single-arch manifest should yield no platform lines")
+    if not list_platforms.has_os_arch(["linux/amd64", "linux/arm64/v8"], "linux/amd64"):
+        errors.append("has_os_arch missed linux/amd64")
+    if not list_platforms.has_os_arch(["linux/amd64", "linux/arm64/v8"], "linux/arm64"):
+        errors.append("has_os_arch missed linux/arm64 via variant")
+    if list_platforms.has_os_arch(["linux/amd64"], "linux/arm64"):
+        errors.append("has_os_arch false positive for linux/arm64")
+
+    import check_platforms
+    miss = check_platforms.missing_dest_platforms(
+        ["linux/amd64", "linux/arm64/v8"],
+        ["linux/amd64"],
+        True,
+    )
+    if "dest missing linux/arm64" not in miss:
+        errors.append(f"check_platforms missed dest arm64 gap: {miss}")
+    miss = check_platforms.missing_dest_platforms(
+        [],
+        ["linux/amd64", "linux/arm64"],
+        False,
+    )
+    if miss:
+        errors.append(f"check_platforms failed dest-only amd64+arm64: {miss}")
+    miss = check_platforms.missing_dest_platforms([], [], False)
+    if not miss:
+        errors.append("check_platforms allowed empty dest when source inspect failed")
     return errors
 
 
