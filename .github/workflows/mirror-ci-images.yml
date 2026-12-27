@@ -1,0 +1,71 @@
+name: Mirror CI images
+
+"on":
+  schedule:
+    - cron: "0 3 * * 0" # Sunday 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-ci-images
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      REGISTRY: r.envsync.cloud
+      CRANE_VERSION: v0.22.1
+      CRANE_SHA256_LINUX_X86_64: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+      CRANE_SHA256_LINUX_ARM64: 898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7110
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate catalog
+        run: python3 ci-mirror/test_catalog.py
+
+      - name: Install crane (GitHub Release tarball)
+        run: |
+          set -euo pipefail
+          set +x
+          case "$(uname -m)" in
+            x86_64)
+              arch="x86_64"
+              sha="${CRANE_SHA256_LINUX_X86_64}"
+              ;;
+            aarch64|arm64)
+              arch="arm64"
+              sha="${CRANE_SHA256_LINUX_ARM64}"
+              ;;
+            *)
+              echo "unsupported uname -m: $(uname -m)"
+              exit 1
+              ;;
+          esac
+          tarball="go-containerregistry_Linux_${arch}.tar.gz"
+          url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/${tarball}"
+          curl -fsSL --retry 3 --retry-delay 2 -o /tmp/crane.tgz "$url"
+          echo "${sha}  /tmp/crane.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/crane.tgz -C /usr/local/bin crane
+          rm -f /tmp/crane.tgz
+          crane version
+
+      - name: Login to Wharf
+        env:
+          WHARF_MIRROR_USERNAME: ${{ secrets.WHARF_MIRROR_USERNAME }}
+          WHARF_MIRROR_TOKEN: ${{ secrets.WHARF_MIRROR_TOKEN }}
+        run: |
+          set -euo pipefail
+          set +x
+          if [ -z "${WHARF_MIRROR_USERNAME}" ] || [ -z "${WHARF_MIRROR_TOKEN}" ]; then
+            echo "Missing org secrets WHARF_MIRROR_USERNAME and/or WHARF_MIRROR_TOKEN"
+            exit 1
+          fi
+          printf '%s' "$WHARF_MIRROR_TOKEN" | crane auth login r.envsync.cloud -u "$WHARF_MIRROR_USERNAME" --password-stdin
+
+      - name: Copy catalog and verify anonymous pull
+        run: bash ci-mirror/sync.sh

@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Static checks for ci-mirror/images.txt. No network, no secrets."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent
+CATALOG = ROOT / "images.txt"
+
+OFFICIAL = {
+    "postgres",
+    "redis",
+    "golang",
+    "alpine",
+    "node",
+    "debian",
+}
+
+FLOATING = re.compile(r"^(latest|latest-.*|pg\d+)$", re.IGNORECASE)
+RC = re.compile(r"(?:^|[.-])rc(?:[.-]|\d|$)", re.IGNORECASE)
+
+
+def rows() -> list[tuple[str, str, int]]:
+    out: list[tuple[str, str, int]] = []
+    for lineno, raw in enumerate(CATALOG.read_text().splitlines(), 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) != 2:
+            raise SystemExit(f"{CATALOG}:{lineno}: expected 2 fields, got {parts!r}")
+        out.append((parts[0], parts[1], lineno))
+    return out
+
+
+def check_catalog() -> list[str]:
+    seen_src: set[str] = set()
+    seen_dst: set[str] = set()
+    found_paradedb = False
+    catalog_rows = rows()
+    errors: list[str] = []
+    if not catalog_rows:
+        return ["catalog is empty"]
+
+    for src, dst, lineno in catalog_rows:
+        loc = f"{CATALOG.name}:{lineno}"
+        if src in seen_src:
+            errors.append(f"{loc}: duplicate source {src}")
+        seen_src.add(src)
+        if dst in seen_dst:
+            errors.append(f"{loc}: duplicate dest {dst}")
+        seen_dst.add(dst)
+
+        if not src.startswith("docker.io/"):
+            errors.append(f"{loc}: source must start with docker.io/, got {src}")
+        if dst.startswith("r.envsync.cloud/") or dst.startswith("docker.io/"):
+            errors.append(f"{loc}: dest must be registry-relative, got {dst}")
+        if src.count(":") != 1 or dst.count(":") != 1:
+            errors.append(f"{loc}: source and dest must be name:tag (one colon)")
+            continue
+
+        src_name, src_tag = src.rsplit(":", 1)
+        dst_name, dst_tag = dst.rsplit(":", 1)
+        if src_tag != dst_tag:
+            errors.append(f"{loc}: source tag {src_tag} != dest tag {dst_tag}")
+        if FLOATING.match(src_tag) or FLOATING.match(dst_tag):
+            errors.append(f"{loc}: floating tag {dst_tag!r} is not allowed")
+        if RC.search(src_tag) or RC.search(dst_tag):
+            errors.append(f"{loc}: rc tag {dst_tag!r} is not allowed")
+
+        hub = src_name.removeprefix("docker.io/")
+        if hub.startswith("library/"):
+            official = hub.split("/", 1)[1]
+            expected = f"library/{official}"
+            if dst_name != expected:
+                errors.append(f"{loc}: official {hub} must dest {expected}, got {dst_name}")
+            if official not in OFFICIAL:
+                errors.append(f"{loc}: unexpected official image {official}")
+        else:
+            if dst_name.startswith("library/"):
+                errors.append(f"{loc}: user/org image {hub} must not use library/")
+            if dst_name != hub:
+                errors.append(f"{loc}: dest repo {dst_name} must match hub {hub}")
+
+        if hub == "paradedb/paradedb":
+            found_paradedb = True
+            if dst_tag != "0.28.4":
+                errors.append(f"{loc}: paradedb must be pinned to 0.28.4, got {dst_tag}")
+
+    required = [
+        "library/postgres:15-alpine",
+        "library/postgres:17",
+        "library/postgres:17.12",
+        "library/redis:7-alpine",
+        "library/redis:7.4.12",
+        "library/golang:1.26-alpine",
+        "library/golang:1.26.10-bookworm",
+        "library/alpine:3.21",
+        "library/alpine:3.20",
+        "library/node:22-bookworm",
+        "library/debian:bookworm-slim",
+        "oven/bun:1.3.9-alpine",
+        "oven/bun:1.3.13-alpine",
+        "paradedb/paradedb:0.28.4",
+    ]
+    dests = {dst for _, dst, _ in catalog_rows}
+    for need in required:
+        if need not in dests:
+            errors.append(f"missing required dest {need}")
+
+    if not found_paradedb:
+        errors.append("catalog has no paradedb/paradedb pin")
+    return errors
+
+
+def check_helpers() -> list[str]:
+    errors: list[str] = []
+    sys.path.insert(0, str(ROOT))
+    import list_platforms
+    import verify_anonymous
+
+    repo, tag = verify_anonymous.split_dest("library/postgres:15-alpine")
+    if repo != "library/postgres" or tag != "15-alpine":
+        errors.append(f"split_dest mismatch: {repo}:{tag}")
+
+    for bad in ("paradedb/paradedb:latest", "foo", "a:b:c", ":tag", "repo:"):
+        try:
+            verify_anonymous.split_dest(bad)
+        except SystemExit:
+            pass
+        else:
+            errors.append(f"split_dest accepted {bad!r}")
+
+    index = {
+        "manifests": [
+            {"platform": {"os": "linux", "architecture": "amd64"}},
+            {"platform": {"os": "linux", "architecture": "arm64"}},
+            {"platform": {"os": "unknown", "architecture": "unknown"}},
+        ]
+    }
+    plats = list_platforms.platforms(index)
+    if plats != ["linux/amd64", "linux/arm64"]:
+        errors.append(f"platforms mismatch: {plats}")
+    if list_platforms.platforms({"schemaVersion": 2}) != []:
+        errors.append("single-arch manifest should yield no platform lines")
+    return errors
+
+
+def main() -> int:
+    errors = check_catalog()
+    errors.extend(check_helpers())
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 1
+    print(f"ok: {len(rows())} catalog rows, paradedb/paradedb:0.28.4 pinned, helpers pass")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

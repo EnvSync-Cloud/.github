@@ -1,0 +1,80 @@
+name: Setup Docker registry mirror
+description: >
+  Merge https://r.envsync.cloud into /etc/docker/daemon.json registry-mirrors
+  (preserving existing keys) and restart Docker. Do not use this action on
+  jobs that define GitHub Actions services: — restarting Docker kills those
+  containers. Point services: at explicit r.envsync.cloud/... image refs
+  instead.
+
+runs:
+  using: composite
+  steps:
+    - name: Merge registry-mirrors and restart Docker
+      shell: bash
+      run: |
+        set -euo pipefail
+        set +x
+        # DO NOT use this composite on jobs with GitHub Actions `services:`.
+        # `systemctl restart docker` drops already-started service containers.
+        # Those jobs must set image: r.envsync.cloud/... (anonymous pull after Publish).
+
+        MIRROR="https://r.envsync.cloud"
+        DAEMON_JSON="/etc/docker/daemon.json"
+
+        if ! command -v docker >/dev/null 2>&1; then
+          echo "docker is not on PATH"
+          exit 1
+        fi
+        if ! command -v jq >/dev/null 2>&1; then
+          sudo apt-get update -y
+          sudo apt-get install -y jq
+        fi
+
+        if [ ! -s "$DAEMON_JSON" ]; then
+          echo '{}' | sudo tee "$DAEMON_JSON" >/dev/null
+        fi
+
+        current="$(sudo cat "$DAEMON_JSON")"
+        tmp="$(mktemp)"
+        printf '%s\n' "$current" | jq --arg m "$MIRROR" '
+          if type != "object" then
+            error("daemon.json must be a JSON object")
+          else
+            .["registry-mirrors"] = ((.["registry-mirrors"] // []) + [$m] | unique)
+          end
+        ' > "$tmp"
+        sudo cp "$tmp" "$DAEMON_JSON"
+        rm -f "$tmp"
+        echo "wrote ${DAEMON_JSON}:"
+        sudo cat "$DAEMON_JSON" | jq -c .
+
+        if command -v systemctl >/dev/null 2>&1; then
+          sudo systemctl restart docker
+        else
+          sudo service docker restart
+        fi
+
+        ok=0
+        for _ in $(seq 1 30); do
+          if docker info >/dev/null 2>&1; then
+            ok=1
+            break
+          fi
+          sleep 1
+        done
+        if [ "$ok" -ne 1 ]; then
+          echo "docker did not become ready after restart"
+          exit 1
+        fi
+
+        mirrors="$(docker info --format '{{.RegistryConfig.Mirrors}}')"
+        echo "docker info RegistryConfig.Mirrors=${mirrors}"
+        case "$mirrors" in
+          *"${MIRROR}"*)
+            echo "registry-mirrors includes ${MIRROR}"
+            ;;
+          *)
+            echo "registry-mirrors missing ${MIRROR}: ${mirrors}"
+            exit 1
+            ;;
+        esac
